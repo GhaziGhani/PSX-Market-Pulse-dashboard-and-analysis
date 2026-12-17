@@ -192,8 +192,7 @@ def main() -> None:
         format_func=lambda s: label_map.get(s, s),
     )
 
-    # Fetch once covering the widest horizon needed (at least 15Y back from end_dt)
-    wide_start = min(start_dt, date(end_dt.year - 15, end_dt.month, min(end_dt.day, 28)))
+    # Fetch only the active window initially so first load & new stocks stay fast.
     needed_symbols = list(
         dict.fromkeys(
             selected_etfs
@@ -205,44 +204,44 @@ def main() -> None:
         st.warning("Select at least one ETF, Small-Cap Index, or Stock from the sidebar.")
         return
 
+    def build_assets(raw_frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+        assets: dict[str, pd.DataFrame] = {}
+        cats: dict[str, str] = {}
+        for sym in selected_etfs:
+            if sym in raw_frames:
+                assets[sym] = raw_frames[sym]
+                cats[sym] = "Big-Cap ETF" if sym == "UBLPETF" else "ETF"
+        if include_small_idx:
+            basket = {s: raw_frames[s] for s in SMALL_CAP_BASKET if s in raw_frames}
+            if basket:
+                assets["SMALL_CAP_IDX"] = build_equal_weight_index(basket)
+                cats["SMALL_CAP_IDX"] = "Small-Cap Index"
+        for sym in selected_stocks:
+            if sym in raw_frames:
+                assets[sym] = raw_frames[sym]
+                cats[sym] = "Company"
+        return assets, cats
+
     def render_body() -> None:
         bust = st.session_state["refresh_bust"]
         if live_mode:
             st.caption(f"Live mode active — auto-refreshing every {interval_label}. Last sync: {datetime.now().strftime('%H:%M:%S')}")
 
-        with st.spinner(f"Loading PSX history for {len(needed_symbols)} symbols..."):
-            raw_wide = load_history(
+        with st.spinner(f"Loading PSX data for {len(needed_symbols)} symbols..."):
+            raw_window = load_history(
                 tuple(needed_symbols),
-                wide_start.isoformat(),
+                start_dt.isoformat(),
                 end_dt.isoformat(),
-                use_cache=not live_mode,
+                use_cache=True,
                 _bust=bust,
             )
 
-        missing = [s for s in needed_symbols if s not in raw_wide]
+        missing = [s for s in needed_symbols if s not in raw_window]
         if missing:
             st.sidebar.warning(f"No data returned for: {', '.join(missing)}")
 
-        wide_assets: dict[str, pd.DataFrame] = {}
-        categories: dict[str, str] = {}
-
-        for sym in selected_etfs:
-            if sym in raw_wide:
-                wide_assets[sym] = raw_wide[sym]
-                categories[sym] = "Big-Cap ETF" if sym == "UBLPETF" else "ETF"
-
-        if include_small_idx:
-            basket_wide = {s: raw_wide[s] for s in SMALL_CAP_BASKET if s in raw_wide}
-            if basket_wide:
-                wide_assets["SMALL_CAP_IDX"] = build_equal_weight_index(basket_wide)
-                categories["SMALL_CAP_IDX"] = "Small-Cap Index"
-
-        for sym in selected_stocks:
-            if sym in raw_wide:
-                wide_assets[sym] = raw_wide[sym]
-                categories[sym] = "Company"
-
-        window_assets = slice_range(wide_assets, start_dt, end_dt)
+        raw_assets, categories = build_assets(raw_window)
+        window_assets = slice_range(raw_assets, start_dt, end_dt)
         if not window_assets:
             st.error("No trading data available in the selected date range.")
             return
@@ -403,12 +402,35 @@ def main() -> None:
                 "PSX's EOD feed typically retains up to ~10 years of daily history (from Dec 2016 onward), "
                 "and newer ETFs start from their listing date. The table shows exact `actual_start` and `years_available`."
             )
-            horizon_df = compare_horizons(
-                wide_assets, horizons=(5, 10, 15), end_date=pd.Timestamp(end_dt)
-            )
-            if horizon_df.empty:
-                st.warning("Not enough history to compute multi-year horizon comparisons.")
+            wide_start = date(end_dt.year - 15, end_dt.month, min(end_dt.day, 28))
+            already_wide = start_dt <= wide_start
+            if "load_15y" not in st.session_state:
+                st.session_state["load_15y"] = False
+
+            if not already_wide and not st.session_state["load_15y"]:
+                st.info("15-year history is loaded on demand so the main dashboard opens quickly.")
+                if st.button("Load 5Y / 10Y / 15Y Comparison", key="btn_load_15y"):
+                    st.session_state["load_15y"] = True
+                    st.rerun()
+                horizon_df = pd.DataFrame()
             else:
+                if already_wide:
+                    horizon_assets = raw_assets
+                else:
+                    with st.spinner("Loading up to 15 years of PSX history..."):
+                        raw_15y = load_history(
+                            tuple(needed_symbols),
+                            wide_start.isoformat(),
+                            end_dt.isoformat(),
+                            use_cache=True,
+                            _bust=bust,
+                        )
+                    horizon_assets, _ = build_assets(raw_15y)
+                horizon_df = compare_horizons(
+                    horizon_assets, horizons=(5, 10, 15), end_date=pd.Timestamp(end_dt)
+                )
+
+            if not horizon_df.empty:
                 horizon_df.insert(1, "name", horizon_df["symbol"].map(lambda s: name_map.get(s, s)))
                 metric_choice = st.radio(
                     "Compare Metric Across Horizons",

@@ -51,7 +51,7 @@ def fetch_many(
     symbols: list[str],
     start: str,
     end: str | None = None,
-    max_workers: int = 4,
+    max_workers: int = 8,
     skip_errors: bool = False,
     use_cache: bool = True,
 ) -> dict[str, pd.DataFrame]:
