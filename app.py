@@ -143,7 +143,7 @@ def main() -> None:
         disabled=not live_mode,
     )
     interval_secs = {"30s": 30, "60s": 60, "5m": 300}[interval_label]
-    if st.sidebar.button("Refresh Now", use_container_width=True):
+    if st.sidebar.button("Refresh Now", width="stretch"):
         st.session_state["refresh_bust"] += 1
         st.cache_data.clear()
 
@@ -288,10 +288,10 @@ def main() -> None:
                         "ETF & Small-Cap Index Growth (Base = 100)",
                         name_map,
                     ),
-                    use_container_width=True,
+                    width="stretch",
                 )
                 st.subheader("ETF & Index Metrics")
-                st.dataframe(etf_idx_summary, use_container_width=True, hide_index=True)
+                st.dataframe(etf_idx_summary, width="stretch", hide_index=True)
 
                 if (
                     "Big-Cap ETF" in summary_df["category"].values
@@ -305,7 +305,7 @@ def main() -> None:
         # --- Tab 2: Individual Stocks & Historical Volatility Analysis ---
         with tab2:
             st.subheader("Summary Table (Returns, Volatility, High-Low & Moving Averages)")
-            st.dataframe(summary_df, use_container_width=True, hide_index=True)
+            st.dataframe(summary_df, width="stretch", hide_index=True)
 
             inspect_sym = st.selectbox(
                 "Inspect Historical Price, High-Low & Volatility for:",
@@ -340,7 +340,7 @@ def main() -> None:
                 )
                 .interactive()
             )
-            st.altair_chart(price_chart, use_container_width=True)
+            st.altair_chart(price_chart, width="stretch")
 
             col_a, col_b = st.columns(2)
             with col_a:
@@ -350,8 +350,13 @@ def main() -> None:
                     format_func=lambda c: "Annualized Volatility (%)" if c == "rolling_vol_20_%" else "Daily Return Std Dev (%)",
                     horizontal=True,
                 )
+                vol_title = (
+                    "20-Day Rolling Annualized Volatility (%)"
+                    if vol_metric == "rolling_vol_20_%"
+                    else "20-Day Rolling Daily Return Std Dev (%)"
+                )
                 vol_chart = (
-                    alt.Chart(analytics.dropna(subset=[vol_metric]), title=f"20-Day Rolling {vol_metric}")
+                    alt.Chart(analytics.dropna(subset=[vol_metric]), title=vol_title)
                     .mark_line(color="#e45756")
                     .encode(
                         x=alt.X("date:T", title="Date"),
@@ -360,7 +365,7 @@ def main() -> None:
                     )
                     .interactive()
                 )
-                st.altair_chart(vol_chart, use_container_width=True)
+                st.altair_chart(vol_chart, width="stretch")
 
             with col_b:
                 hl_chart = (
@@ -373,7 +378,7 @@ def main() -> None:
                     )
                     .interactive()
                 )
-                st.altair_chart(hl_chart, use_container_width=True)
+                st.altair_chart(hl_chart, width="stretch")
 
             ret_chart = (
                 alt.Chart(analytics.dropna(subset=["daily_ret_%"]), title=f"{inspect_label} — Daily Returns (%)")
@@ -390,7 +395,7 @@ def main() -> None:
                 )
                 .interactive()
             )
-            st.altair_chart(ret_chart, use_container_width=True)
+            st.altair_chart(ret_chart, width="stretch")
 
         # --- Tab 3: 5Y / 10Y / 15Y Comparison ---
         with tab3:
@@ -430,8 +435,8 @@ def main() -> None:
                         ],
                     )
                 )
-                st.altair_chart(bar, use_container_width=True)
-                st.dataframe(horizon_df, use_container_width=True, hide_index=True)
+                st.altair_chart(bar, width="stretch")
+                st.dataframe(horizon_df, width="stretch", hide_index=True)
 
         # --- Tab 4: Best Performing Stocks ---
         with tab4:
@@ -490,8 +495,8 @@ def main() -> None:
                         tooltip=[c for c in ("symbol", "name", ret_col, "current", "close", "volatility_%", "volume") if c in top_df.columns],
                     )
                 )
-                st.altair_chart(top_chart, use_container_width=True)
-                st.dataframe(top_df, use_container_width=True, hide_index=True)
+                st.altair_chart(top_chart, width="stretch")
+                st.dataframe(top_df, width="stretch", hide_index=True)
 
         # --- Tab 5: Available Stocks & ETFs ---
         with tab5:
@@ -518,7 +523,7 @@ def main() -> None:
                 filtered = filtered[mask]
 
             st.caption(f"Showing {len(filtered)} of {len(catalog)} symbols.")
-            st.dataframe(filtered, use_container_width=True, hide_index=True)
+            st.dataframe(filtered, width="stretch", hide_index=True)
 
     if live_mode:
         st.fragment(run_every=interval_secs)(render_body)()

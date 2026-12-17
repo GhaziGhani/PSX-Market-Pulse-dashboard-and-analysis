@@ -27,6 +27,7 @@ app = FastAPI(
 )
 
 
+@app.get("/")
 @app.get("/health")
 def health() -> dict[str, object]:
     return {
