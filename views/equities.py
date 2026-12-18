@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 import ui
-from analysis import build_equal_weight_index, compute_metrics, compute_series_analytics, run_checks
+from analysis import build_equal_weight_index, compute_day_change, compute_metrics, compute_series_analytics, run_checks
 
 
 def controls(etf_list: list[str], stock_list: list[str], labels: dict[str, str]) -> None:
@@ -150,24 +150,7 @@ def deep_dive(sym: str, df: pd.DataFrame, row: pd.Series, label: str) -> None:
 
 def day_view(assets: dict[str, pd.DataFrame], cats: dict[str, str], names: dict[str, str]) -> None:
     """Last trading day vs the one before: change, range and volume."""
-    rows = []
-    for sym, df in assets.items():
-        last, prev = df.iloc[-1], df.iloc[-2]
-        rows.append({
-            "symbol": sym,
-            "name": names.get(sym, sym),
-            "category": cats[sym],
-            "date": pd.Timestamp(last["date"]).date(),
-            "prev_close": float(prev["close"]),
-            "close": float(last["close"]),
-            "change": float(last["close"] - prev["close"]),
-            "change_%": float((last["close"] / prev["close"] - 1) * 100),
-            "high": float(last["high"]),
-            "low": float(last["low"]),
-            "range_%": float((last["high"] - last["low"]) / last["low"] * 100) if last["low"] else None,
-            "volume": float(last["volume"]) if "volume" in df and pd.notna(last.get("volume")) else None,
-        })
-    day = pd.DataFrame(rows).sort_values("change_%", ascending=False)
+    day = compute_day_change(assets, names, cats)
     day_date = max(day["date"])
     best, worst = day.iloc[0], day.iloc[-1]
     up, down = int((day["change_%"] > 0).sum()), int((day["change_%"] < 0).sum())
@@ -199,7 +182,7 @@ def day_view(assets: dict[str, pd.DataFrame], cats: dict[str, str], names: dict[
 
     st.subheader("Today's numbers")
     st.dataframe(
-        ui.color_returns(day.drop(columns=["date"]), ["change", "change_%"]),
+        ui.color_returns(day.drop(columns=["date", "prev_date"]), ["change", "change_%"]),
         hide_index=True,
         width="stretch",
         column_config={

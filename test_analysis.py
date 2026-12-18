@@ -146,6 +146,39 @@ class TestAnalysis(unittest.TestCase):
         self.assertEqual(res["name"].iloc[0], "Beta Ltd")
 
 
+class TestDayChange(unittest.TestCase):
+    def test_last_day_vs_previous_close(self) -> None:
+        from analysis import compute_day_change
+
+        frames = {"UP": _make_df([100.0, 102.0, 105.06]), "DOWN": _make_df([50.0, 50.0, 49.0]),
+                  "SHORT": _make_df([10.0])}
+        day = compute_day_change(frames, names={"UP": "Up Co"}, categories={"UP": "Company"})
+        self.assertEqual(day["symbol"].tolist(), ["UP", "DOWN"])  # best first; 1-row frame skipped
+        up = day.iloc[0]
+        self.assertAlmostEqual(up["change_%"], 3.0, places=4)
+        self.assertAlmostEqual(up["prev_close"], 102.0)
+        self.assertEqual(up["name"], "Up Co")
+        self.assertAlmostEqual(day.iloc[1]["change_%"], -2.0, places=4)
+
+    def test_day_api(self) -> None:
+        from fastapi.testclient import TestClient
+
+        import api
+
+        catalog = pd.DataFrame({"symbol": ["OGDC", "NITGETF"], "name": ["Oil & Gas", "NIT ETF"],
+                                "sector_name": ["Oil", "ETF"], "is_etf": [False, True], "is_gem": [False, False]})
+        frames = {"OGDC": _make_df([100.0, 101.0]), "NITGETF": _make_df([20.0, 19.0])}
+        client = TestClient(api.app, raise_server_exceptions=False)
+        with patch.object(api, "fetch_many", return_value=frames), \
+                patch.object(api, "list_available_symbols", return_value=catalog):
+            res = client.get("/api/day?symbols=OGDC,NITGETF,NOPE&include_small_cap=false")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["summary"], {"up": 1, "down": 1, "unchanged": 0, "best": "OGDC", "worst": "NITGETF"})
+        self.assertEqual(body["missing"], ["NOPE"])
+        self.assertEqual(body["items"][1]["category"], "ETF")
+
+
 class TestCacheFreshness(unittest.TestCase):
     """Cached prices are reused unless a trading session may have changed them."""
 

@@ -13,6 +13,7 @@ from psxdata.exceptions import InvalidSymbolError, PSXDataError
 from analysis import (
     build_equal_weight_index,
     compare_horizons,
+    compute_day_change,
     compute_metrics,
     compute_series_analytics,
     fetch_live_index,
@@ -113,6 +114,7 @@ def health() -> dict[str, object]:
             "/api/symbols",
             "/api/live/{index_name}",
             "/api/metrics",
+            "/api/day",
             "/api/history/{symbol}",
             "/api/horizons",
             "/api/top-performers",
@@ -216,6 +218,54 @@ def api_metrics(
         "count": len(rows),
         "missing": missing,
         "items": rows,
+    }
+
+
+@app.get("/api/day")
+def api_day(
+    symbols: str = Query("UBLPETF,OGDC,MEBL,LUCK,SYS", description="Comma-separated PSX symbols"),
+    include_small_cap: bool = Query(True),
+    live: bool = Query(False),
+) -> dict[str, object]:
+    """Last trading day vs the previous close: change, day range and volume per symbol."""
+    sym_list = _parse_symbols(symbols)
+    end_dt = date.today()
+    start_dt = end_dt - timedelta(days=14)  # covers weekends and holidays
+    fetch_list = list(dict.fromkeys(sym_list + (SMALL_CAP_BASKET if include_small_cap else [])))
+    frames = fetch_many(fetch_list, start=start_dt.isoformat(), end=end_dt.isoformat(),
+                        skip_errors=True, use_cache=not live)
+
+    catalog = list_available_symbols()
+    names = dict(zip(catalog["symbol"], catalog["name"]))
+    etf_set = set(catalog[catalog["is_etf"].fillna(False)]["symbol"])
+    assets = {s: frames[s] for s in sym_list if s in frames and len(frames[s]) >= 2}
+    cats = {s: ("ETF" if s in etf_set else "Company") for s in assets}
+    if include_small_cap:
+        basket = {s: frames[s] for s in SMALL_CAP_BASKET if s in frames and len(frames[s]) >= 2}
+        if basket:
+            idx = build_equal_weight_index(basket)
+            if len(idx) >= 2:
+                assets["SMALL_CAP_IDX"] = idx
+                cats["SMALL_CAP_IDX"] = "Small-Cap Index"
+                names["SMALL_CAP_IDX"] = f"Small-Cap Index ({', '.join(basket)})"
+
+    day = compute_day_change(assets, names, cats)
+    for col in ("date", "prev_date"):
+        day[col] = day[col].astype(str)
+    up = int((day["change_%"] > 0).sum())
+    down = int((day["change_%"] < 0).sum())
+    return {
+        "date": day["date"].max() if not day.empty else None,
+        "summary": {
+            "up": up,
+            "down": down,
+            "unchanged": int(len(day) - up - down),
+            "best": None if day.empty else day.iloc[0]["symbol"],
+            "worst": None if day.empty else day.iloc[-1]["symbol"],
+        },
+        "missing": [s for s in sym_list if s not in assets],
+        "count": len(day),
+        "items": _records(day),
     }
 
 

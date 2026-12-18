@@ -9,7 +9,7 @@ listed bonds, and the interest rates they imply. It ships as a dashboard, a REST
 | Section | Page | What it shows |
 |---|---|---|
 | Markets | **Overview** | KSE-100 level and 12-month trend, market breadth, today's top gainers/losers, headline rates |
-| | **Stocks & ETFs** | Growth-of-100 comparison, returns, volatility, high/low, SMA 20/50 trend, per-asset deep dive |
+| | **Stocks & ETFs** | 1D to 10Y windows (1D = last trading day vs previous close), growth-of-100 comparison, returns, volatility, high/low, SMA 20/50 trend, per-asset deep dive |
 | | **Long-term returns** | 5Y / 10Y / 15Y annualised and total returns and volatility |
 | | **Top movers** | Best performers today (All-Share) or over a month, a year or a custom range (top KSE-100 names) |
 | Fixed income | **Bonds** | Every PSX-listed PIB, T-bill, GoP Sukuk and corporate TFC/sukuk: filters, maturity profile, coupon vs. maturity, upcoming coupon dates |
@@ -46,6 +46,7 @@ Interactive docs: http://localhost:8000/docs
 | `GET /api/symbols?kind=all\|etf\|stock\|gem&q=` | Listed stocks and ETFs |
 | `GET /api/live/{index}` | Live constituents of `ALLSHR`, `KSE100`, `KSE30`, `KMI30`, … |
 | `GET /api/metrics?symbols=&days=&include_small_cap=` | Returns, volatility and trend metrics (`missing` lists unknown symbols) |
+| `GET /api/day?symbols=&include_small_cap=` | Last trading day vs previous close: change, day range, volume, up/down summary |
 | `GET /api/history/{symbol}?start=&end=` | Daily prices and analytics (defaults: last 365 days) |
 | `GET /api/horizons?symbols=` | 5Y / 10Y / 15Y comparison |
 | `GET /api/top-performers?period=day\|month\|year\|custom` | Ranked best performers |

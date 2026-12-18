@@ -288,6 +288,45 @@ def compute_metrics(df: pd.DataFrame, name: str, category: str) -> dict[str, obj
     }
 
 
+def compute_day_change(
+    frames: dict[str, pd.DataFrame],
+    names: dict[str, str] | None = None,
+    categories: dict[str, str] | None = None,
+) -> pd.DataFrame:
+    """Last trading day vs the previous close for each frame, best first.
+
+    Frames with fewer than two rows are skipped.
+    """
+    names, categories = names or {}, categories or {}
+    rows = []
+    for sym, df in frames.items():
+        if len(df) < 2:
+            continue
+        last, prev = df.iloc[-1], df.iloc[-2]
+        low = float(last["low"])
+        vol = last["volume"] if "volume" in df.columns else None
+        rows.append({
+            "symbol": sym,
+            "name": names.get(sym, sym),
+            "category": categories.get(sym, ""),
+            "date": pd.Timestamp(last["date"]).date(),
+            "prev_date": pd.Timestamp(prev["date"]).date(),
+            "prev_close": float(prev["close"]),
+            "close": float(last["close"]),
+            "change": float(last["close"] - prev["close"]),
+            "change_%": float((last["close"] / prev["close"] - 1) * 100) if prev["close"] else None,
+            "high": float(last["high"]),
+            "low": low,
+            "range_%": float((last["high"] - low) / low * 100) if low else None,
+            "volume": None if vol is None or pd.isna(vol) else float(vol),
+        })
+    if not rows:
+        return pd.DataFrame(columns=["symbol", "name", "category", "date", "prev_date", "prev_close", "close",
+                                     "change", "change_%", "high", "low", "range_%", "volume"])
+    out = pd.DataFrame(rows).round({"change": 4, "change_%": 4, "range_%": 4})
+    return out.sort_values("change_%", ascending=False).reset_index(drop=True)
+
+
 def compute_series_analytics(df: pd.DataFrame) -> pd.DataFrame:
     """Return time-series columns for price, moving averages, returns, and volatility."""
     out = df[["date", "high", "low", "close"]].copy()
