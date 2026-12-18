@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time as dtime, timedelta, timezone
 import logging
+import os
+from pathlib import Path
 import warnings
 
 import numpy as np
@@ -17,14 +20,133 @@ TRADING_DAYS = 252
 logging.getLogger("psxdata").setLevel(logging.ERROR)
 warnings.filterwarnings("ignore", module="psxdata")
 
+# --- Local disk cache ---------------------------------------------------------
+# PSX returns a symbol's *entire* history per request and psxdata rate-limits to
+# 2 requests/second, so re-downloading is the main cost. psxdata's own cache
+# treats "today" as stale after 15 minutes (and never caches it when there is no
+# trade today), so every dashboard load re-fetched every symbol. This cache keeps
+# full histories on disk and only refreshes them when the market may have moved.
+CACHE_DIR = Path(os.environ.get("PSX_CACHE_DIR", Path(__file__).resolve().parent / ".cache"))
+PKT = timezone(timedelta(hours=5))  # Pakistan Standard Time (no DST)
+SESSION_OPEN = dtime(9, 15)
+SESSION_CLOSE = dtime(17, 0)  # generous: covers the Friday session and post-close settlement
+INTRADAY_TTL_SECONDS = 15 * 60
+CATALOG_TTL_SECONDS = 24 * 3600
 
-def list_available_symbols() -> pd.DataFrame:
-    """Return all available PSX stocks and ETFs (excluding debt/TFC scrips)."""
-    df = psxdata.symbols()
-    equities = df[~df["is_debt"].fillna(False)].copy()
-    return equities[["symbol", "name", "sector_name", "is_etf", "is_gem"]].sort_values(
+
+def _in_session(now: datetime) -> bool:
+    return now.weekday() < 5 and SESSION_OPEN <= now.time() < SESSION_CLOSE
+
+
+def _last_session_close(now: datetime) -> datetime:
+    """Most recent weekday session close at or before ``now`` (PKT)."""
+    for back in range(8):
+        day = now.date() - timedelta(days=back)
+        if day.weekday() < 5:
+            close = datetime.combine(day, SESSION_CLOSE, tzinfo=PKT)
+            if close <= now:
+                return close
+    return now - timedelta(days=7)
+
+
+def is_cache_fresh(fetched_at: datetime, now: datetime | None = None) -> bool:
+    """Prices fetched at ``fetched_at`` are still current at ``now``.
+
+    Fresh if fetched within the intraday TTL, or if no trading session has run
+    since the fetch (e.g. evenings, weekends). Exchange holidays are ignored,
+    which only costs one extra refresh.
+    """
+    now = (now or datetime.now(PKT)).astimezone(PKT)
+    fetched_at = fetched_at.astimezone(PKT)
+    if (now - fetched_at).total_seconds() < INTRADAY_TTL_SECONDS:
+        return True
+    if _in_session(now):
+        return False
+    return fetched_at >= _last_session_close(now)
+
+
+def _cache_path(name: str) -> Path:
+    return CACHE_DIR / f"{name}.parquet"
+
+
+def _read_cache(name: str) -> tuple[pd.DataFrame, datetime] | None:
+    path = _cache_path(name)
+    try:
+        fetched_at = datetime.fromtimestamp(path.stat().st_mtime, tz=PKT)
+        return pd.read_parquet(path), fetched_at
+    except Exception:
+        return None
+
+
+def _write_cache(name: str, df: pd.DataFrame) -> None:
+    path = _cache_path(name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        df.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass  # cache is best-effort
+
+
+def list_available_symbols(use_cache: bool = True) -> pd.DataFrame:
+    """Return all available PSX stocks and ETFs (excluding debt/TFC scrips).
+
+    The listing changes rarely, so it is kept on disk for a day; a stale copy is
+    used if PSX can't be reached.
+    """
+    cached = _read_cache("symbols_catalog")
+    if use_cache and cached is not None:
+        df, fetched_at = cached
+        if (datetime.now(PKT) - fetched_at).total_seconds() < CATALOG_TTL_SECONDS:
+            return df
+
+    try:
+        raw = psxdata.symbols()
+        if raw is None or raw.empty:
+            raise ValueError("PSX returned an empty symbol list.")
+    except Exception:
+        if cached is not None:
+            return cached[0]
+        raise
+
+    equities = raw[~raw["is_debt"].fillna(False)].copy()
+    out = equities[["symbol", "name", "sector_name", "is_etf", "is_gem"]].sort_values(
         "symbol"
     ).reset_index(drop=True)
+    _write_cache("symbols_catalog", out)
+    return out
+
+
+def _clean_history(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    out["date"] = pd.to_datetime(out["date"])
+    for col in ("open", "high", "low", "close", "volume"):
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+    return out.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
+
+
+def _load_full_history(symbol: str, use_cache: bool) -> pd.DataFrame:
+    """Full OHLCV history for ``symbol`` from the local cache or PSX."""
+    sym = symbol.upper()
+    key = f"history_{sym}"
+    cached = _read_cache(key)
+    if use_cache and cached is not None and is_cache_fresh(cached[1]):
+        return cached[0]
+
+    try:
+        # PSX always returns full history; bypass psxdata's cache since we keep our own.
+        raw = psxdata.stocks(sym, cache=False)
+    except Exception:
+        if cached is not None:
+            return cached[0]  # stale beats nothing when PSX is unreachable
+        raise
+    if raw is None or raw.empty:
+        raise ValueError(f"No data returned for symbol '{symbol}'.")
+
+    full = _clean_history(raw)
+    _write_cache(key, full)
+    return full
 
 
 def fetch_stock(
@@ -33,17 +155,17 @@ def fetch_stock(
     end: str | None = None,
     use_cache: bool = True,
 ) -> pd.DataFrame:
-    """Fetch OHLCV history for a PSX symbol and sort chronologically."""
-    df = psxdata.stocks(symbol, start=start, end=end, cache=use_cache)
-    if df is None or df.empty:
-        raise ValueError(f"No data returned for symbol '{symbol}'.")
+    """Fetch OHLCV history for a PSX symbol and sort chronologically.
 
-    out = df.copy()
-    out["date"] = pd.to_datetime(out["date"])
-    for col in ("open", "high", "low", "close", "volume"):
-        out[col] = pd.to_numeric(out[col], errors="coerce")
-
-    out = out.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
+    ``use_cache=False`` forces a fresh download (and refreshes the cache).
+    """
+    full = _load_full_history(symbol, use_cache)
+    mask = full["date"] >= pd.Timestamp(start)
+    if end is not None:
+        mask &= full["date"] <= pd.Timestamp(end)
+    out = full[mask].reset_index(drop=True)
+    if out.empty:
+        raise ValueError(f"No data returned for symbol '{symbol}' between {start} and {end}.")
     return out
 
 

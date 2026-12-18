@@ -146,5 +146,196 @@ class TestAnalysis(unittest.TestCase):
         self.assertEqual(res["name"].iloc[0], "Beta Ltd")
 
 
+class TestCacheFreshness(unittest.TestCase):
+    """Cached prices are reused unless a trading session may have changed them."""
+
+    @staticmethod
+    def _pkt(y: int, mo: int, d: int, h: int, mi: int = 0):
+        from datetime import datetime
+
+        from analysis import PKT
+
+        return datetime(y, mo, d, h, mi, tzinfo=PKT)
+
+    def test_recent_fetch_is_fresh_even_in_session(self) -> None:
+        from analysis import is_cache_fresh
+
+        # Thursday 2026-12-17, 11:00 vs 11:10 (market open)
+        self.assertTrue(is_cache_fresh(self._pkt(2026, 12, 17, 11), self._pkt(2026, 12, 17, 11, 10)))
+
+    def test_old_fetch_is_stale_in_session(self) -> None:
+        from analysis import is_cache_fresh
+
+        self.assertFalse(is_cache_fresh(self._pkt(2026, 12, 17, 10), self._pkt(2026, 12, 17, 11)))
+
+    def test_after_close_fetch_stays_fresh_overnight_and_weekend(self) -> None:
+        from analysis import is_cache_fresh
+
+        fetched = self._pkt(2026, 12, 18, 18)  # Friday evening
+        self.assertTrue(is_cache_fresh(fetched, self._pkt(2026, 12, 18, 23)))
+        self.assertTrue(is_cache_fresh(fetched, self._pkt(2026, 12, 20, 12)))  # Sunday
+        self.assertFalse(is_cache_fresh(fetched, self._pkt(2026, 12, 21, 10)))  # Monday session
+
+    def test_fetch_during_session_is_stale_after_close(self) -> None:
+        from analysis import is_cache_fresh
+
+        # Fetched 14:00 Thursday; by 20:00 the closing prices have changed it.
+        self.assertFalse(is_cache_fresh(self._pkt(2026, 12, 17, 14), self._pkt(2026, 12, 17, 20)))
+
+
+class TestApi(unittest.TestCase):
+    """REST API behaviour with PSX calls mocked out (no network)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from fastapi.testclient import TestClient
+
+        import api
+
+        cls.api = api
+        cls.client = TestClient(api.app, raise_server_exceptions=False)
+
+    def test_history_defaults_follow_today(self) -> None:
+        from datetime import date, timedelta
+
+        with patch.object(self.api, "fetch_stock", return_value=_make_df([100.0, 101.0, 102.0])) as m:
+            res = self.client.get("/api/history/ogdc")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["symbol"], "OGDC")
+        self.assertEqual(body["end"], date.today().isoformat())
+        self.assertEqual(body["start"], (date.today() - timedelta(days=365)).isoformat())
+        self.assertEqual(m.call_args.kwargs["end"], date.today().isoformat())
+
+    def test_history_rejects_bad_dates_with_400(self) -> None:
+        with patch.object(self.api, "fetch_stock") as m:
+            bad = self.client.get("/api/history/OGDC?start=garbage")
+            backwards = self.client.get("/api/history/OGDC?start=2026-12-10&end=2026-12-01")
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(backwards.status_code, 400)
+        m.assert_not_called()
+
+    def test_history_nan_and_inf_serialize_as_null(self) -> None:
+        df = _make_df([100.0, 101.0, 102.0])
+        df.loc[1, "low"] = 0.0  # makes hl_spread_% inf/NaN
+        with patch.object(self.api, "fetch_stock", return_value=df):
+            res = self.client.get("/api/history/OGDC")
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(res.json()["items"][1]["hl_spread_%"])
+
+    def test_metrics_reports_missing_symbols(self) -> None:
+        catalog = pd.DataFrame(
+            {"symbol": ["OGDC"], "name": ["Oil & Gas"], "sector_name": ["Oil"], "is_etf": [False], "is_gem": [False]}
+        )
+        with patch.object(self.api, "fetch_many", return_value={"OGDC": _make_df([100.0, 101.0, 103.0])}), \
+                patch.object(self.api, "list_available_symbols", return_value=catalog):
+            res = self.client.get("/api/metrics?symbols=OGDC,NOPE&include_small_cap=false")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual([r["symbol"] for r in body["items"]], ["OGDC"])
+        self.assertEqual(body["missing"], ["NOPE"])
+
+    def test_psx_outage_returns_502(self) -> None:
+        from psxdata.exceptions import PSXConnectionError
+
+        with patch.object(self.api, "list_available_symbols", side_effect=PSXConnectionError("down")):
+            res = self.client.get("/api/symbols")
+        self.assertEqual(res.status_code, 502)
+
+
+class TestFixedIncome(unittest.TestCase):
+    """Bond classification and rate derivation on a small synthetic PSX debt listing."""
+
+    TODAY = "2026-12-18"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from datetime import date
+
+        from fixed_income import tidy_debt_tables
+
+        def row(code, name, coupon, issue, maturity, prev=None, nxt=None):
+            return {"security_code": code, "security_name": name, "face_value": 5000.0, "issue_date": issue,
+                    "maturity_date": maturity, "coupon_rate": coupon, "prev_coupon_date": prev,
+                    "next_coupon_date": nxt}
+
+        tables = {
+            "table_0": pd.DataFrame([
+                row("P03GHS240327", "3-Month Dis Hybrid Sukuk Mat-24-Mar-27", 0.0, "2026-12-24", "2027-03-24"),
+                row("P05GVR010131", "5 Yr Variable Rental Rate - Mat.01-01-31", 11.7, "2026-01-01", "2031-01-01"),
+            ]),
+            "table_2": pd.DataFrame([
+                row("HBLTFC9", "Habib Bank(TFC9)", 12.5, "2024-01-01", "2034-01-01"),
+            ]),
+            "table_3": pd.DataFrame([
+                row("PK12TB241226", "12 Month Treasuy Bills Mat 24-Dec-26", 0.0, "2025-12-24", "2026-12-24"),
+                row("P02PIB150128", "2-Year PIB Fixed Mat. Date 15-Jan-28", 0.0, "2026-01-15", "2028-01-15"),
+                row("P03PIB190529", "3 Year PIB Fixed -Mat 19-May-29", 12.0, "2026-05-19", "2029-05-19"),
+                row("P10PIB190536", "10 Year PIB Fixed Mat - 19-May-36", 12.5, "2026-05-19", "2036-05-19"),
+                row("P15PIB160435", "15 Year PIB Fixed - Mat.16-Apr-35", 10.4, "2020-04-16", "2035-04-16"),
+                row("P05PFL141228", "5 Year PIB Floater - Mat.14-Dec-28", 11.9, "2023-12-14", "2028-12-14",
+                    "2026-12-14", "2027-06-14"),
+                row("P10PFL180630", "10 Year PIB Floater - Mat.18-Jun-30", 11.6, "2020-06-18", "2030-06-18",
+                    "2026-12-01", "2027-06-01"),
+                row("P05PFL191028", "P05PFL191028", 22.85, "2023-10-19", "2028-10-19", "2026-12-10", "2027-04-19"),
+                row("P03PFL010126", "3 Year PIB Floater - Mat.01-Jan-26", 21.0, "2023-01-01", "2026-01-01",
+                    "2025-07-01", "2026-01-01"),
+            ]),
+        }
+        cls.df = tidy_debt_tables(tables, today=date.fromisoformat(cls.TODAY))
+
+    def _row(self, code: str) -> pd.Series:
+        return self.df[self.df["security_code"] == code].iloc[0]
+
+    def test_classification_and_tenor(self) -> None:
+        self.assertEqual(self._row("PK12TB241226")["instrument"], "T-Bill")  # typo in PSX name
+        self.assertEqual(self._row("P02PIB150128")["instrument"], "PIB (Zero Coupon)")  # 0% "fixed"
+        self.assertEqual(self._row("P03GHS240327")["instrument"], "Sukuk (Discounted)")
+        self.assertEqual(self._row("P05GVR010131")["instrument"], "Sukuk (Variable Rate)")
+        self.assertEqual(self._row("P05PFL141228")["instrument"], "PIB (Floating)")
+        self.assertEqual(self._row("HBLTFC9")["instrument"], "TFC / Corporate Bond")
+        self.assertAlmostEqual(self._row("P03GHS240327")["tenor_years"], 0.25)
+        self.assertEqual(self._row("P10PIB190536")["tenor_years"], 10.0)
+        self.assertEqual(self._row("P05PFL191028")["tenor_years"], 5.0)  # from the code
+
+    def test_discount_instruments_have_no_coupon(self) -> None:
+        for code in ("PK12TB241226", "P02PIB150128", "P03GHS240327"):
+            self.assertTrue(pd.isna(self._row(code)["coupon_rate"]), code)
+
+    def test_matured_and_incomplete_flags(self) -> None:
+        self.assertTrue(self._row("P03PFL010126")["is_matured"])
+        self.assertFalse(self._row("P10PIB190536")["is_matured"])
+        self.assertTrue(self._row("P05PFL191028")["details_incomplete"])
+
+    def test_rate_snapshot_uses_only_recent_reliable_data(self) -> None:
+        from fixed_income import rate_snapshot
+
+        snap = rate_snapshot(self.df, today=pd.Timestamp(self.TODAY).date())
+        # Only the two named, current floaters count: median of 11.9 and 11.6.
+        self.assertEqual(snap["floating_pib_rate"], 11.75)
+        self.assertEqual(snap["floating_pib_resets_used"], 2)
+        # The 2020 15-year issue is too old to describe today's curve.
+        self.assertEqual([c["tenor_years"] for c in snap["curve"]], [3.0, 10.0])
+        self.assertEqual(snap["corporate_avg_coupon"], 12.5)
+        self.assertEqual(snap["corporate_spread_vs_floating_pib"], 0.75)
+
+    def test_bonds_and_rates_api(self) -> None:
+        from fastapi.testclient import TestClient
+
+        import api
+
+        client = TestClient(api.app, raise_server_exceptions=False)
+        with patch.object(api, "fetch_bonds", return_value=self.df):
+            bonds = client.get("/api/bonds?segment=Government%20Securities&instrument=PIB%20(Fixed)")
+            bad = client.get("/api/bonds?segment=nope")
+            rates = client.get("/api/rates")
+        self.assertEqual(bonds.status_code, 200)
+        self.assertEqual({i["security_code"] for i in bonds.json()["items"]}, {"P03PIB190529", "P10PIB190536",
+                                                                               "P15PIB160435"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(rates.status_code, 200)
+        self.assertIn("floating_pib_rate", rates.json())
+
+
 if __name__ == "__main__":
     unittest.main()

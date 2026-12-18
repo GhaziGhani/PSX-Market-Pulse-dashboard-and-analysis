@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="40" viewBox="0 0 240 40">
+  <rect x="2" y="6" width="28" height="28" rx="7" fill="#0b7a5c"/>
+  <polyline points="7,25 13,19 18,23 25,13" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="40" y="26.5" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="17" font-weight="700" fill="#191919">PSX Market Pulse</text>
+</svg>

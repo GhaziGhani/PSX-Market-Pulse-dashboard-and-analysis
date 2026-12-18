@@ -6,3 +6,4 @@ venv/
 .pytest_cache/
 .DS_Store
 psx_summary.csv
+.cache/
