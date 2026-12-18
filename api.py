@@ -22,6 +22,7 @@ from analysis import (
     get_top_performers,
     list_available_symbols,
 )
+from pca import pca_from_frames
 from fixed_income import (
     SEGMENT_ORDER,
     fetch_bonds,
@@ -115,6 +116,7 @@ def health() -> dict[str, object]:
             "/api/live/{index_name}",
             "/api/metrics",
             "/api/day",
+            "/api/pca",
             "/api/history/{symbol}",
             "/api/horizons",
             "/api/top-performers",
@@ -267,6 +269,59 @@ def api_day(
         "count": len(day),
         "items": _records(day),
     }
+
+
+@app.get("/api/pca")
+def api_pca(
+    symbols: str = Query("UBLPETF,NITGETF,MZNPETF,MIIETF,OGDC,MEBL,LUCK,SYS",
+                         description="Comma-separated PSX symbols (at least two)"),
+    days: int = Query(365, ge=30, le=5500, description="Look-back window in calendar days"),
+    standardize: bool = Query(True, description="True = correlation matrix, False = covariance matrix"),
+    components: int | None = Query(None, ge=1, description="Keep only the first N components"),
+    include_scores: bool = Query(False, description="Also return the transformed daily data (scores)"),
+    live: bool = Query(False),
+) -> dict[str, object]:
+    """PCA of daily returns: eigenvalues, eigenvectors (loadings) and optionally the transformed data."""
+    sym_list = _parse_symbols(symbols)
+    end_dt = date.today()
+    start_dt = end_dt - timedelta(days=days)
+    frames = fetch_many(sym_list, start=start_dt.isoformat(), end=end_dt.isoformat(),
+                        skip_errors=True, use_cache=not live)
+    frames = {s: frames[s] for s in sym_list if s in frames and len(frames[s]) >= 2}
+    missing = [s for s in sym_list if s not in frames]
+    try:
+        res = pca_from_frames(frames, standardize=standardize)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    k = min(components or len(res.assets), len(res.assets))
+    pcs = list(res.eigenvalues.index[:k])
+    out: dict[str, object] = {
+        "assets": res.assets,
+        "missing": missing,
+        "standardized": res.standardized,
+        "matrix": "correlation" if res.standardized else "covariance",
+        "observations": res.n_obs,
+        "start": res.start.date().isoformat(),
+        "end": res.end.date().isoformat(),
+        "components_for_90pct": res.components_for(0.9),
+        "eigenvalues": [
+            {"component": pc, "eigenvalue": round(float(res.eigenvalues[pc]), 6),
+             "explained_pct": round(float(res.explained[pc] * 100), 4),
+             "cumulative_pct": round(float(res.explained.cumsum()[pc] * 100), 4)}
+            for pc in pcs
+        ],
+        "eigenvectors": {
+            pc: {a: round(float(v), 6) for a, v in res.loadings[pc].items()} for pc in pcs
+        },
+        "matrix_values": {a: {b: round(float(v), 6) for b, v in row.items()}
+                          for a, row in res.covariance.iterrows()},
+    }
+    if include_scores:
+        sc = res.scores[pcs].round(6).reset_index(names="date")
+        sc["date"] = sc["date"].dt.strftime("%Y-%m-%d")
+        out["scores"] = _records(sc)
+    return out
 
 
 @app.get("/api/history/{symbol}")

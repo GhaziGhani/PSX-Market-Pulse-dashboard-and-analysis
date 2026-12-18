@@ -72,6 +72,7 @@ def _psx_theme() -> alt.theme.ThemeConfig:
 SECTION_STYLES = {
     "PSX Market Pulse": ("#0b7a5c", "#14b386"),   # Overview: PSX green
     "Equities": ("#1b64be", "#338ced"),           # blue
+    "Analytics": ("#0e6b85", "#1fb3c9"),          # teal
     "Fixed income": ("#4b2fb8", "#8a6cf0"),       # violet
     "Reference": ("#334155", "#64748b"),          # slate
 }

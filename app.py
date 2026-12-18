@@ -22,6 +22,9 @@ pages = {
         st.Page("views/horizons.py", title="Long-term returns", icon=":material/timeline:"),
         st.Page("views/movers.py", title="Top movers", icon=":material/trending_up:"),
     ],
+    "Analytics": [
+        st.Page("views/pca.py", title="Risk factors (PCA)", icon=":material/scatter_plot:"),
+    ],
     "Fixed income": [
         st.Page("views/bonds.py", title="Bonds", icon=":material/account_balance:"),
         st.Page("views/rates.py", title="Interest rates", icon=":material/percent:"),

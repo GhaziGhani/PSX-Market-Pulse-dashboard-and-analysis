@@ -179,6 +179,98 @@ class TestDayChange(unittest.TestCase):
         self.assertEqual(body["items"][1]["category"], "ETF")
 
 
+class TestPCA(unittest.TestCase):
+    """Eigen-decomposition and transform, checked against linear-algebra identities."""
+
+    @staticmethod
+    def _returns(n: int = 300, seed: int = 7) -> pd.DataFrame:
+        rng = np.random.default_rng(seed)
+        market = rng.normal(0, 1.5, n)
+        return pd.DataFrame({
+            "A": market + rng.normal(0, 0.3, n),
+            "B": market + rng.normal(0, 0.3, n),
+            "C": 0.8 * market + rng.normal(0, 0.4, n),
+            "D": rng.normal(0, 1.0, n),  # unrelated to the market
+        }, index=pd.date_range("2025-01-01", periods=n, freq="B"))
+
+    def test_eigen_identities_and_transform(self) -> None:
+        from pca import run_pca
+
+        for standardize in (True, False):
+            res = run_pca(self._returns(), standardize=standardize)
+            c, v, lam = res.covariance.to_numpy(), res.loadings.to_numpy(), res.eigenvalues.to_numpy()
+            self.assertTrue(np.allclose(c @ v, v * lam))                       # C v = lambda v
+            self.assertTrue(np.allclose(v.T @ v, np.eye(4)))                   # orthonormal
+            self.assertTrue(np.all(np.diff(lam) <= 1e-12))                      # sorted, largest first
+            self.assertTrue(np.allclose(res.scores.var(ddof=1).to_numpy(), lam))  # var(scores) = lambda
+            scores_corr = np.corrcoef(res.scores.to_numpy().T)
+            self.assertTrue(np.allclose(scores_corr, np.eye(4), atol=1e-8))   # uncorrelated
+            self.assertTrue(np.allclose(res.reconstruct().to_numpy(), self._returns().to_numpy()))
+            self.assertAlmostEqual(float(res.explained.sum()), 1.0)
+
+    def test_standardised_eigenvalues_sum_to_asset_count(self) -> None:
+        from pca import run_pca
+
+        res = run_pca(self._returns(), standardize=True)
+        self.assertAlmostEqual(float(res.eigenvalues.sum()), 4.0)
+        self.assertTrue(np.allclose(np.diag(res.covariance), 1.0))
+
+    def test_market_factor_found(self) -> None:
+        from pca import run_pca
+
+        res = run_pca(self._returns(), standardize=True)
+        pc1 = res.loadings["PC1"]
+        self.assertTrue((pc1[["A", "B", "C"]] > 0.5).all())   # common factor, positive by convention
+        self.assertLess(abs(pc1["D"]), 0.2)                    # the unrelated asset barely loads
+        self.assertGreater(res.explained["PC1"], 0.6)
+        cum = res.explained.cumsum().to_numpy()
+        for share in (0.5, 0.9, 0.99, 1.0):
+            k = res.components_for(share)
+            self.assertGreaterEqual(cum[k - 1], share - 1e-9)            # k components are enough
+            if k > 1:
+                self.assertLess(cum[k - 2], share)                        # k - 1 are not
+
+    def test_matches_numpy_svd(self) -> None:
+        from pca import run_pca
+
+        r = self._returns()
+        res = run_pca(r, standardize=False)
+        x = (r - r.mean()).to_numpy()
+        sv = np.linalg.svd(x, compute_uv=False) ** 2 / (len(r) - 1)
+        self.assertTrue(np.allclose(sv, res.eigenvalues.to_numpy()))
+
+    def test_rejects_bad_input(self) -> None:
+        from pca import run_pca
+
+        with self.assertRaises(ValueError):
+            run_pca(self._returns()[["A"]])            # one asset
+        with self.assertRaises(ValueError):
+            run_pca(self._returns().head(10))          # too few days
+        flat = self._returns().assign(D=0.0)
+        with self.assertRaises(ValueError):
+            run_pca(flat)                              # an asset that never moves
+
+    def test_pca_api(self) -> None:
+        from fastapi.testclient import TestClient
+
+        import api
+
+        rng = np.random.default_rng(1)
+        m = rng.normal(0, 0.01, 60).cumsum()
+        frames = {s: _make_df(list(100 * np.exp(m + rng.normal(0, 0.003, 60).cumsum()))) for s in ("X", "Y", "Z")}
+        client = TestClient(api.app, raise_server_exceptions=False)
+        with patch.object(api, "fetch_many", return_value=frames):
+            res = client.get("/api/pca?symbols=X,Y,Z,NOPE&components=2&include_scores=true")
+            one = client.get("/api/pca?symbols=X")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["missing"], ["NOPE"])
+        self.assertEqual([e["component"] for e in body["eigenvalues"]], ["PC1", "PC2"])
+        self.assertEqual(set(body["eigenvectors"]["PC1"]), {"X", "Y", "Z"})
+        self.assertEqual(len(body["scores"]), 59)
+        self.assertEqual(one.status_code, 400)
+
+
 class TestCacheFreshness(unittest.TestCase):
     """Cached prices are reused unless a trading session may have changed them."""
 

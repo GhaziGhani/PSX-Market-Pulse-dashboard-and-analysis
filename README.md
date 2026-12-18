@@ -12,6 +12,7 @@ listed bonds, and the interest rates they imply. It ships as a dashboard, a REST
 | | **Stocks & ETFs** | 1D to 10Y windows (1D = last trading day vs previous close), growth-of-100 comparison, returns, volatility, high/low, SMA 20/50 trend, per-asset deep dive |
 | | **Long-term returns** | 5Y / 10Y / 15Y annualised and total returns and volatility |
 | | **Top movers** | Best performers today (All-Share) or over a month, a year or a custom range (top KSE-100 names) |
+| Analytics | **Risk factors (PCA)** | Principal component analysis of daily returns: eigenvalues (scree chart), eigenvectors (loadings heatmap), returns transformed onto the components, CSV downloads |
 | Fixed income | **Bonds** | Every PSX-listed PIB, T-bill, GoP Sukuk and corporate TFC/sukuk: filters, maturity profile, coupon vs. maturity, upcoming coupon dates |
 | | **Interest rates** | Floating PIB rate (tracks the T-bill benchmark), new-issue PIB yield curve, the rate cycle since 2017, corporate spread |
 | Reference | **Directory** | Every listed stock and ETF with its sector |
@@ -22,6 +23,12 @@ the rates are coupon rates:
 - The curve uses the latest fixed-rate PIB issued in the last two years for each tenor.
 
 The SBP policy rate and KIBOR aren't included because the State Bank's website blocks automated access.
+
+**About the PCA:** daily % returns of the chosen assets (on days they all traded) are centred and,
+by default, standardised. The eigenvalues and eigenvectors of the resulting correlation matrix
+(or covariance matrix when standardising is off) come from `numpy.linalg.eigh`, sorted largest first.
+The returns are then transformed onto them: scores = X · V. PC1 is usually the market factor
+(every asset loads positively); later components pick out sector or fund-style moves.
 
 ## Setup (Windows, PowerShell)
 ```powershell
@@ -47,6 +54,7 @@ Interactive docs: http://localhost:8000/docs
 | `GET /api/live/{index}` | Live constituents of `ALLSHR`, `KSE100`, `KSE30`, `KMI30`, … |
 | `GET /api/metrics?symbols=&days=&include_small_cap=` | Returns, volatility and trend metrics (`missing` lists unknown symbols) |
 | `GET /api/day?symbols=&include_small_cap=` | Last trading day vs previous close: change, day range, volume, up/down summary |
+| `GET /api/pca?symbols=&days=&standardize=&components=&include_scores=` | PCA of daily returns: eigenvalues, explained variance, eigenvectors, the correlation/covariance matrix and optionally the transformed daily scores |
 | `GET /api/history/{symbol}?start=&end=` | Daily prices and analytics (defaults: last 365 days) |
 | `GET /api/horizons?symbols=` | 5Y / 10Y / 15Y comparison |
 | `GET /api/top-performers?period=day\|month\|year\|custom` | Ranked best performers |
@@ -74,6 +82,7 @@ views/            One file per dashboard page
 ui.py             Shared chart theme, palette, cached loaders, helpers
 analysis.py       Price fetching (with local cache) and equity metrics
 fixed_income.py   Bond classification and interest-rate derivation
+pca.py            PCA: eigen-decomposition of the return matrix and the transform
 api.py            FastAPI REST API
 main.py           CLI report
 assets/           Logo and icon
